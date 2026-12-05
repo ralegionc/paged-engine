@@ -186,7 +186,7 @@ def tiny_d64(request, tmp_path_factory):
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="needs CUDA")
-@pytest.mark.parametrize("backend", ["triton", "cuda", "cuda+prefill", "cuda+prefill+fused"])
+@pytest.mark.parametrize("backend", ["triton", "cuda", "cuda+prefill", "cuda+prefill+fused", "cuda+graphs", "cuda+fused+graphs"])
 @pytest.mark.parametrize("cfg", [
     dict(num_blocks=256, max_num_batched_tokens=1024, max_num_seqs=16),
     dict(num_blocks=40, max_num_batched_tokens=64, max_num_seqs=8, watermark=0.0),  # chunked + preemption
@@ -197,10 +197,13 @@ def test_engine_matches_hf(tiny_d64, backend, cfg):
     path, prompts, max_new, ref = tiny_d64
     decode, *extra = backend.split("+")
     engine = LLMEngine(path, device="cuda", dtype="float32", block_size=8, max_model_len=256, attn_backend=decode,
-                       prefill_backend="triton" if "prefill" in extra else "torch", fused_ops="fused" in extra, **cfg)
+                       prefill_backend="triton" if "prefill" in extra else "torch", fused_ops="fused" in extra,
+                       cuda_graphs="graphs" in extra, **cfg)
     outs = engine.generate(prompts, [SamplingParams(max_tokens=n, ignore_eos=True) for n in max_new])
     same = sum(o.token_ids == r for o, r in zip(outs, ref))
     assert same == len(ref), f"{same}/{len(ref)} prompts identical"
+    if "graphs" in extra:
+        assert any(t["graph"] for t in engine.step_trace), "no step replayed a graph"
 
 
 @pytest.mark.skipif(not HAS_CUDA, reason="needs CUDA")
@@ -217,3 +220,18 @@ def test_engine_int8_backends_agree(tiny_d64):
                            max_num_batched_tokens=1024, max_num_seqs=16, attn_backend=backend, kv_cache_dtype="int8")
         outs[backend] = [o.token_ids for o in engine.generate(prompts, [SamplingParams(max_tokens=n, ignore_eos=True) for n in max_new])]
     assert outs["torch"] == outs["cuda"]
+
+
+@pytest.mark.skipif(not HAS_CUDA, reason="needs CUDA")
+def test_graphs_int8_agree_with_eager(tiny_d64):
+    """Graph replay with an int8 cache must give the eager path's tokens exactly."""
+    from pagedengine import LLMEngine, SamplingParams
+
+    path, prompts, max_new, _ = tiny_d64
+    outs = {}
+    for graphs in (False, True):
+        engine = LLMEngine(path, device="cuda", dtype="float32", block_size=8, max_model_len=256, num_blocks=256,
+                           max_num_batched_tokens=1024, max_num_seqs=16, attn_backend="cuda", kv_cache_dtype="int8",
+                           cuda_graphs=graphs)
+        outs[graphs] = [o.token_ids for o in engine.generate(prompts, [SamplingParams(max_tokens=n, ignore_eos=True) for n in max_new])]
+    assert outs[False] == outs[True]

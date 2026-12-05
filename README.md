@@ -1,6 +1,6 @@
 # paged-engine
 
-A small LLM inference engine written from scratch in about 960 lines of PyTorch, plus fused paged-attention decode kernels in **Triton** and **CUDA**. It has a **paged KV cache**, **continuous batching**, **chunked prefill** and **preemption by recomputation**. It loads real Hugging Face checkpoints (Qwen2 and Llama architectures) and checks its greedy outputs against Hugging Face **token for token**, and benchmarks itself against vLLM, FlashInfer and vLLM's kernels on the same requests and caches. On a T4 it reaches 93% of vLLM's end-to-end throughput.
+A small LLM inference engine written from scratch in about 960 lines of PyTorch, plus fused paged-attention decode kernels in **Triton** and **CUDA**. It has a **paged KV cache**, **continuous batching**, **chunked prefill** and **preemption by recomputation**. It loads real Hugging Face checkpoints (Qwen2 and Llama architectures) and checks its greedy outputs against Hugging Face **token for token**, and benchmarks itself against vLLM, FlashInfer and vLLM's kernels on the same requests and caches. On a T4, with CUDA graphs for decode steps, it serves the same requests 12% faster than vLLM 0.34 run in the same session.
 
 The goal is not to beat vLLM. It's to build the core of one, prove it computes the same thing, and measure where the remaining gap comes from.
 
@@ -178,16 +178,42 @@ Same engine, same 500 ShareGPT requests (103k prompt tokens, 110k output tokens)
 
 The engine is now **11x faster than where it started**, **31% faster than vLLM without CUDA graphs**, and at **93% of vLLM with them**. The profile says where the rest is: the GPU is still idle for about half of every step while Python prepares and launches kernels, which is exactly what CUDA graphs remove. (The first-round CUDA run measured 2,405 tok/s and this one 2,302 for the same configuration; on a power-capped T4, run-to-run noise of a few percent is normal.)
 
+### CUDA graphs
+
+On this workload 79% of steps are pure decode (one new token per sequence, no prefill). Those steps took about 20 ms each, while their GPU work was only a few milliseconds; the rest was Python preparing inputs and launching about 600 kernels. [pagedengine/cuda_graph.py](pagedengine/cuda_graph.py) records one whole decode step (embedding, every layer, final norm) as a CUDA graph and replays it with a single launch.
+
+A graph replays fixed shapes and fixed memory addresses, so:
+
+- **Inputs live in static buffers** that are refilled each step with one copy each for token ids, positions and slots, block tables, and context lengths.
+- **Batches are padded** up to a captured size (1, 2, 4, 8, then every 8 up to the maximum). Padding rows decode a one-token context in a spare cache block that no sequence ever owns, so their K/V writes and reads touch nothing real.
+- **Graphs are also keyed by context length.** The decode kernel bakes its split length into the launch, so a step whose longest context is L uses the smallest captured bucket at or above L (256, 512, ... up to the model's maximum). Splits that start past a sequence's end are empty and skipped, so a longer bucket costs a little time but stays correct.
+- **The LM head runs outside the graph** on the real rows only. Keeping a `batch × vocab` logits buffer for each of the 76 graphs would have cost about 2.7 GB; their hidden states cost almost nothing.
+- Steps with any prefill tokens, and batches larger than every bucket, run eagerly as before. Capturing all 76 graphs takes about 5 seconds at start-up.
+
+Same 500 requests, with every engine run in one Kaggle session so they share the card's power cap and clocks:
+
+| engine | output tok/s | wall time |
+|---|---|---|
+| vLLM 0.34, eager | 2,403 | 46 s |
+| CUDA decode + fused norm and RoPE | 2,969 | 37 s |
+| CUDA decode + CUDA graphs | 3,225 | 34 s |
+| vLLM 0.34 (CUDA graphs, torch.compile) | 3,317 | 33 s |
+| **CUDA decode + fused norm and RoPE + CUDA graphs** | **3,699** | **30 s** |
+
+![Throughput with CUDA graphs](results/fig_throughput_graphs.png)
+
+Graphs add **25%** on top of the fused ops, which puts the engine **12% ahead of vLLM** on this workload. The eager configuration was measured twice in the session, before and after the graph runs, at 2,964 and 2,969 tok/s, so the card's speed did not drift between them. The step profile ([results/step_profile_cuda_fused_graphs.json](results/step_profile_cuda_fused_graphs.json)) shows mean step time falling from 39.7 to 30.9 ms and the GPU busy for 65% of each step instead of 44%. GPU time per step went *up* slightly (17.6 to 20.1 ms) because padded rows and rounded-up context buckets do some wasted work; the time saved on the host is much larger. vLLM still does things this engine does not (prefix caching, sampling options, many more models), so this is a comparison of one workload, not of the two engines in general.
+
 ### Still the same tokens
 
 [scripts/check_hf_equality.py](scripts/check_hf_equality.py) on the T4, 32 prompts of 73 to 585 tokens, 128 new tokens each, all three scheduler settings (roomy / chunked / preempt with 75 evictions):
 
-| prompts identical to Hugging Face | gather + SDPA | Triton | CUDA | CUDA + fused ops | CUDA + int8 KV |
-|---|---|---|---|---|---|
-| fp32 | 32 / 32 / 32 | 32 / 32 / 32 | 32 / 32 / 32 | 32 / 32 / 32 | |
-| fp16 | 28 / 27 / 27 | 25 / 27 / 30 | 26 / 28 / 27 | 28 / 26 / 28 | 1 / 1 / 1 |
+| prompts identical to Hugging Face | gather + SDPA | Triton | CUDA | CUDA + fused ops | CUDA + fused ops + graphs | CUDA + int8 KV |
+|---|---|---|---|---|---|---|
+| fp32 | 32 / 32 / 32 | 32 / 32 / 32 | 32 / 32 / 32 | 32 / 32 / 32 | 32 / 32 / 32 | |
+| fp16 | 28 / 27 / 27 | 25 / 27 / 30 | 26 / 28 / 27 | 28 / 26 / 28 | 28 / 27 / 24 | 1 / 1 / 1 |
 
-In fp32 every backend, including the fused norm and RoPE kernels, matches Hugging Face token for token under batching, chunking and preemption. In fp16 every backend, including the original one, drifts on a few prompts. Those divergences are at tokens where Hugging Face's own top two logits are within 0.03 of each other (0 in several cases), so a different summation order is enough to flip the argmax, and prompt 20, for instance, flips under every backend. int8 is different in kind, as above.
+In fp32 every backend, including the fused norm and RoPE kernels and the CUDA graph path with its padded batches, matches Hugging Face token for token under batching, chunking and preemption. In fp16 every backend, including the original one, drifts on a few prompts. Those divergences are at tokens where Hugging Face's own top two logits are within 0.03 of each other (0 in several cases), so a different summation order is enough to flip the argmax, and prompt 20, for instance, flips under every backend. int8 is different in kind, as above.
 
 ## Benchmarks
 
@@ -195,7 +221,7 @@ Real ShareGPT conversations, sampled the way vLLM's own benchmark does: first hu
 
 ## What's missing compared with vLLM
 
-- **CUDA graphs.** The GPU is idle for about half of each step. This is now the largest single gap.
+- **CUDA graphs for mixed steps.** Only pure-decode steps are captured; the 21% of steps that carry prefill tokens still launch every kernel from Python.
 - **Fewer launches for the int8 path**, and per-channel K scales so that int8 keeps the model's outputs.
 - **The two-pass merge as default**, with the split costs refitted for it.
 - **Kernels for Ampere and newer**, where `cp.async`, bf16 and tensor-core decode (FlashInfer's winning path here) change the trade-offs.
@@ -211,14 +237,15 @@ python bench/kernel_bench.py --quick          # needs a CUDA GPU; the CUDA kerne
 python bench/kernel_bench.py --split-sweep   # then: python bench/fit_splits.py results/splits_T4.json
 python bench/external.py --quick              # needs flashinfer and/or vllm installed
 PAGED_ENGINE_PROFILE_RANGES=1 python bench/step_profile.py --attn-backend cuda --fused-ops
-python bench/throughput.py --engine ours --attn-backend cuda --fused-ops
+python bench/throughput.py --engine ours --attn-backend cuda --fused-ops --cuda-graphs
 python bench/plot_kernels.py results/kernels_T4.json
 ```
 
 ```python
 from pagedengine import LLMEngine, SamplingParams
 
-engine = LLMEngine("Qwen/Qwen2.5-0.5B-Instruct", kv_cache_gb=1.0, attn_backend="cuda", fused_ops=True)
+engine = LLMEngine("Qwen/Qwen2.5-0.5B-Instruct", kv_cache_gb=1.0, attn_backend="cuda", fused_ops=True,
+                   cuda_graphs=True)
 out = engine.generate(["The capital of France is"], SamplingParams(max_tokens=20))
 print(out[0].text)
 ```

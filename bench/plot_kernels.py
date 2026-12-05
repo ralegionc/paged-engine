@@ -290,13 +290,14 @@ def plot_step_profiles(paths, out):
     plt.close(fig)
 
 
-def plot_throughput(paths, out):
+def plot_throughput(paths, out, fname="fig_throughput.png", title="500 ShareGPT requests, Qwen2.5-0.5B fp16, one T4"):
     rs = [json.loads(Path(p).read_text()) for p in paths if Path(p).exists()]
     if not rs:
         return
     rs.sort(key=lambda r: r["output_tokens_per_s"])
     nice = {"ours": "gather + SDPA", "ours-triton": "Triton decode", "ours-cuda": "CUDA decode",
             "ours-cuda-fused": "CUDA decode + fused ops", "ours-cuda-fused-int8": "CUDA decode + fused ops + int8 KV",
+            "ours-cuda-graphs": "CUDA decode + CUDA graphs", "ours-cuda-fused-graphs": "CUDA decode + fused ops + CUDA graphs",
             "vllm": "vLLM 0.34 (CUDA graphs)", "vllm-eager": "vLLM 0.34, eager"}
     fig, ax = plt.subplots(figsize=(7.6, 0.6 + 0.42 * len(rs)))
     for y, r in enumerate(rs):
@@ -306,11 +307,11 @@ def plot_throughput(paths, out):
         ax.text(r["output_tokens_per_s"] * 1.01, y, f"{r['output_tokens_per_s']:,.0f}", va="center", fontsize=8.5)
     ax.set_yticks(range(len(rs)), [nice.get(r["engine"], r["engine"]) for r in rs])
     ax.set_xlabel("output tokens per second")
-    ax.set_title("500 ShareGPT requests, Qwen2.5-0.5B fp16, one T4", loc="left")
+    ax.set_title(title, loc="left")
     ax.set_xlim(0, max(r["output_tokens_per_s"] for r in rs) * 1.15)
     ax.grid(axis="y", visible=False)
     fig.tight_layout()
-    fig.savefig(out / "fig_throughput.png", bbox_inches="tight")
+    fig.savefig(out / fname, bbox_inches="tight")
     plt.close(fig)
 
 
@@ -333,5 +334,8 @@ if __name__ == "__main__":
     if (d / "splits_T4.json").exists():
         plot_split_rule(d / "splits_T4.json", d)
     plot_step_profiles([d / f"step_profile_{t}.json" for t in ("cuda", "cuda_fused", "cuda_tprefill_fused")], d)
-    plot_throughput(sorted(d.glob("throughput_*.json")), d)
+    plot_throughput([f for f in sorted(d.glob("throughput_*.json")) if "graphs-session" not in f.name], d)
+    # The CUDA-graphs run was a separate Kaggle session; its numbers get their own figure so sessions are not mixed.
+    plot_throughput(sorted(d.glob("throughput_graphs-session_*.json")), d, "fig_throughput_graphs.png",
+                    "Same session: 500 ShareGPT requests, Qwen2.5-0.5B fp16, one T4")
     print("extra figures written")

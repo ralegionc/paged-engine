@@ -103,7 +103,10 @@ class LLMEngine:
         bytes_per_row = mc.head_dim + 2 if int8 else mc.head_dim * self.dtype.itemsize
         bytes_per_block = 2 * mc.num_layers * cfg.block_size * mc.num_kv_heads * bytes_per_row
         num_blocks = cfg.num_blocks or int(cfg.kv_cache_gb * 1024**3 // bytes_per_block)
-        shape = (num_blocks, cfg.block_size, mc.num_kv_heads, mc.head_dim)
+        # One extra block that no sequence ever owns: padding rows of a CUDA-graph decode batch write
+        # and read there, so a fixed-shape batch never touches a real sequence's cache.
+        self.scratch_block = num_blocks
+        shape = (num_blocks + 1, cfg.block_size, mc.num_kv_heads, mc.head_dim)
         cache_dtype = torch.int8 if int8 else self.dtype
 
         # Zeros, not empty: padded decode slots are masked, but 0 * NaN would still poison the output.
@@ -122,6 +125,11 @@ class LLMEngine:
         self.eos_token_ids = frozenset(mc.eos_token_ids)
         self.step_trace: list[dict] = []
         self._tokenizer = None
+        self.graph_runner = None
+        if cfg.cuda_graphs:
+            from .cuda_graph import DecodeGraphRunner
+
+            self.graph_runner = DecodeGraphRunner(self)
 
     # ------------------------------------------------------------------ requests
     @property
@@ -191,19 +199,28 @@ class LLMEngine:
                 raise RuntimeError("scheduler made no progress: the KV cache is too small for any waiting request")
             return []
 
-        inputs = self._prepare(batch)
-        t_prepared = time.perf_counter()
-        hidden = self.model(inputs.input_ids, inputs.positions, self.kv_caches, inputs.meta)
-        next_tokens: list[int] = []
-        if inputs.sample_seqs:
-            logits = self.model.compute_logits(hidden[inputs.sample_idx])
-            next_tokens = self.sampler(logits, inputs.sample_seqs)  # .tolist() syncs the device
+        hidden = None
+        if self.graph_runner is not None and all(n == 1 for n in batch.num_tokens):
+            # Pure decode: every sequence's whole context is cached after this step, so every row samples.
+            hidden = self.graph_runner.run(batch.seqs)
+        used_graph = hidden is not None
+        if used_graph:
+            t_prepared = time.perf_counter()
+            sample_seqs, n_prefill, n_decode = batch.seqs, 0, len(batch.seqs)
+            logits = self.model.compute_logits(hidden)
+        else:
+            inputs = self._prepare(batch)
+            t_prepared = time.perf_counter()
+            sample_seqs, n_prefill, n_decode = inputs.sample_seqs, inputs.num_prefill_tokens, inputs.num_decode_tokens
+            hidden = self.model(inputs.input_ids, inputs.positions, self.kv_caches, inputs.meta)
+            logits = self.model.compute_logits(hidden[inputs.sample_idx]) if sample_seqs else None
+        next_tokens: list[int] = self.sampler(logits, sample_seqs) if sample_seqs else []  # .tolist() syncs
         now = time.perf_counter()
 
         for seq, n in zip(batch.seqs, batch.num_tokens):
             seq.num_computed_tokens += n
         finished = []
-        for seq, token in zip(inputs.sample_seqs, next_tokens):
+        for seq, token in zip(sample_seqs, next_tokens):
             seq.append_token(token, now)
             reason = self._stop_reason(seq)
             if reason is not None:
@@ -216,8 +233,9 @@ class LLMEngine:
                 "duration": now - t0,
                 "schedule_prepare": t_prepared - t0,  # host-side work before the model runs
                 "num_seqs": len(batch.seqs),
-                "prefill_tokens": inputs.num_prefill_tokens,
-                "decode_tokens": inputs.num_decode_tokens,
+                "prefill_tokens": n_prefill,
+                "decode_tokens": n_decode,
+                "graph": used_graph,
                 "preempted": len(batch.preempted),
                 "free_blocks": self.block_manager.num_free_blocks,
                 "waiting": len(self.scheduler.waiting),

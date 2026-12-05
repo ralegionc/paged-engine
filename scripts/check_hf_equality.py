@@ -48,6 +48,7 @@ def main() -> None:
     ap.add_argument("--kv-cache-dtype", default="auto", choices=["auto", "int8"])
     ap.add_argument("--prefill-backend", default="torch", choices=["torch", "triton"])
     ap.add_argument("--fused-ops", action="store_true")
+    ap.add_argument("--cuda-graphs", action="store_true")
     ap.add_argument("--out", default="results/equality.json")
     args = ap.parse_args()
     if args.threads:
@@ -89,12 +90,13 @@ def main() -> None:
 
     report = {"model": args.model, "device": args.device, "dtype": args.dtype, "attn_backend": args.attn_backend,
               "kv_cache_dtype": args.kv_cache_dtype, "prefill_backend": args.prefill_backend,
-              "fused_ops": args.fused_ops, "num_prompts": len(prompts),
+              "fused_ops": args.fused_ops, "cuda_graphs": args.cuda_graphs, "num_prompts": len(prompts),
               "max_new_tokens": args.max_new_tokens, "configs": {}}
     for name in args.configs.split(","):
         engine = LLMEngine(path, device=args.device, dtype=args.dtype, max_model_len=1024,
                            attn_backend=args.attn_backend, kv_cache_dtype=args.kv_cache_dtype,
-                           prefill_backend=args.prefill_backend, fused_ops=args.fused_ops, **CONFIGS[name])
+                           prefill_backend=args.prefill_backend, fused_ops=args.fused_ops,
+                           cuda_graphs=args.cuda_graphs, **CONFIGS[name])
         t = time.perf_counter()
         outs = engine.generate(prompts, SamplingParams(max_tokens=args.max_new_tokens))
         elapsed = time.perf_counter() - t

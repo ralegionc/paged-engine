@@ -85,3 +85,29 @@ def test_seeded_sampling_is_reproducible(tiny):
     b = LLMEngine(path, device="cpu", dtype="float64", num_blocks=64, block_size=4, max_model_len=128,
                   max_num_batched_tokens=128, max_num_seqs=8).generate(prompts, params)
     assert [o.token_ids for o in a] == [o.token_ids for o in b]
+
+
+@pytest.mark.parametrize("name", ["roomy", "preempt"])
+def test_static_decode_path_matches_hf(prompts_and_reference, name):
+    """The CUDA-graph decode path, run eagerly: padded batches, scratch-block padding rows, static
+    buffers refilled every step, context-length buckets. Must give Hugging Face's tokens exactly."""
+    from pagedengine.cuda_graph import DecodeGraphRunner, batch_buckets, length_buckets
+
+    assert batch_buckets(128)[:6] == [1, 2, 4, 8, 16, 24] and batch_buckets(128)[-1] == 128
+    assert batch_buckets(6) == [1, 2, 4, 6]
+    assert length_buckets(2048) == [256, 512, 1024, 2048] and length_buckets(100) == [100]
+    path, prompts, max_new, ref = prompts_and_reference
+    engine = LLMEngine(path, device="cpu", dtype="float64", block_size=4, max_model_len=128, **CONFIGS[name])
+    # Small buckets so most steps are padded (3 sequences run as 4, a 33-token context as 64).
+    engine.graph_runner = DecodeGraphRunner(engine, capture=False, batch_sizes=[1, 2, 4, 6], lengths=[16, 32, 64, 128])
+    params = [SamplingParams(max_tokens=n, ignore_eos=True) for n in max_new]
+    outs = engine.generate(prompts, params)
+    for i, (o, r) in enumerate(zip(outs, ref)):
+        assert o.token_ids == r, f"prompt {i} diverged on the static decode path under {name!r}"
+    graph_steps = [t for t in engine.step_trace if t["graph"]]
+    assert graph_steps and any(t["num_seqs"] not in (1, 2, 4, 6) for t in graph_steps)  # padding exercised
+    big = [t for t in engine.step_trace if t["prefill_tokens"] == 0 and t["num_seqs"] > 6]
+    assert all(not t["graph"] for t in big)  # no bucket fits: the step falls back to the eager path
+    if name == "roomy":
+        assert big  # and that fallback was exercised
+    assert engine.block_manager.num_free_blocks == engine.block_manager.num_blocks
