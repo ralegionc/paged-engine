@@ -1,0 +1,29 @@
+{
+ "kernel": "current",
+ "hook": "triton.knobs.runtime.jit_cache_hook",
+ "steps": 796,
+ "seconds": 35.10700170400014,
+ "compiles": {
+  "_decode_kernel_impl": 24,
+  "_merge_kernel": 1
+ },
+ "autotune_runs": 2,
+ "distinct_num_splits": 13,
+ "num_splits_calls": {
+  "1": 5568,
+  "2": 5136,
+  "3": 1848,
+  "4": 1176,
+  "5": 552,
+  "6": 480,
+  "7": 648,
+  "8": 1224,
+  "9": 120,
+  "10": 1080,
+  "12": 1008,
+  "14": 72,
+  "16": 168
+ },
+ "first_half_ms_per_step": 54.866404625623254,
+ "second_half_ms_per_step": 33.33934378391215
+}

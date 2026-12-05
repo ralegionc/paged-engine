@@ -1,0 +1,9 @@
+torch>=2.5
+safetensors
+transformers>=4.45
+huggingface_hub
+pandas
+pyarrow
+matplotlib
+pytest
+# GPU benchmarks only: pip install vllm

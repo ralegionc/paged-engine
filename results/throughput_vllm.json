@@ -1,0 +1,38 @@
+{
+  "engine": "vllm",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "dtype": "float16",
+  "num_requests": 500,
+  "prompt_tokens": 103437,
+  "output_tokens": 109888,
+  "seconds": 35.442914683999334,
+  "requests_per_s": 14.107191929836528,
+  "output_tokens_per_s": 3100.4222135717528,
+  "total_tokens_per_s": 6018.833436864755,
+  "config": {
+    "engine": "vllm",
+    "model": "Qwen/Qwen2.5-0.5B-Instruct",
+    "dtype": "float16",
+    "num_prompts": 500,
+    "seed": 0,
+    "max_num_seqs": 128,
+    "max_num_batched_tokens": 2048,
+    "max_model_len": 2048,
+    "kv_cache_gb": 6.0,
+    "vllm_gpu_util": 0.85,
+    "attn_backend": "torch",
+    "kv_cache_dtype": "auto",
+    "prefill_backend": "torch",
+    "fused_ops": false,
+    "hf_batch_size": 32
+  },
+  "env": {
+    "python": "3.12.3",
+    "torch": "2.14.0+cu130",
+    "gpu": "Tesla T4",
+    "gpu_count": 2,
+    "cuda": "13.0",
+    "vllm": "0.34.0"
+  },
+  "enforce_eager": false
+}

@@ -1,0 +1,33 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cpu",
+  "dtype": "float32",
+  "num_prompts": 16,
+  "max_new_tokens": 64,
+  "configs": {
+    "roomy": {
+      "exact": 16,
+      "total": 16,
+      "divergences": [],
+      "steps": 64,
+      "preemptions": 0,
+      "seconds": 85.8733425999817
+    },
+    "chunked": {
+      "exact": 16,
+      "total": 16,
+      "divergences": [],
+      "steps": 129,
+      "preemptions": 0,
+      "seconds": 112.06597279998823
+    },
+    "preempt": {
+      "exact": 16,
+      "total": 16,
+      "divergences": [],
+      "steps": 322,
+      "preemptions": 7,
+      "seconds": 184.73452099997667
+    }
+  }
+}

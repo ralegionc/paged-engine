@@ -1,0 +1,6 @@
+python scripts/int8_kv_probe.py  (CPU, fp32, Qwen2.5-0.5B-Instruct, 4 texts, 117 teacher-forced positions)
+K channel outlier ratio (max channel amax / median channel amax), mean over layers and heads: 6.2, max 30.8
+per-token      top-1 agreement 114/117 = 0.974   mean KL 0.0035
+K-only         top-1 agreement 114/117 = 0.974   mean KL 0.0035
+V-only         top-1 agreement 117/117 = 1.000   mean KL 0.0000
+per-channel K  top-1 agreement 116/117 = 0.991   mean KL 0.0001

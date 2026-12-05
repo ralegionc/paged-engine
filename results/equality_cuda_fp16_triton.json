@@ -1,0 +1,113 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cuda",
+  "dtype": "float16",
+  "attn_backend": "triton",
+  "kv_cache_dtype": "auto",
+  "prefill_backend": "torch",
+  "fused_ops": false,
+  "num_prompts": 32,
+  "max_new_tokens": 128,
+  "configs": {
+    "roomy": {
+      "exact": 25,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 1,
+          "position": 46,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 3,
+          "position": 68,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 6,
+          "position": 5,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 16,
+          "position": 22,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 18,
+          "position": 26,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 19,
+          "position": 69,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 20,
+          "position": 46,
+          "hf_top2_gap": 0.03125
+        }
+      ],
+      "tokens_before_first_divergence": 0.8457286432160804,
+      "steps": 129,
+      "preemptions": 0,
+      "seconds": 7.418507693999345
+    },
+    "chunked": {
+      "exact": 27,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 0,
+          "position": 16,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 3,
+          "position": 68,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 16,
+          "position": 22,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 18,
+          "position": 26,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 20,
+          "position": 46,
+          "hf_top2_gap": 0.03125
+        }
+      ],
+      "tokens_before_first_divergence": 0.8839195979899498,
+      "steps": 365,
+      "preemptions": 0,
+      "seconds": 14.121959711999807
+    },
+    "preempt": {
+      "exact": 30,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 3,
+          "position": 68,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 20,
+          "position": 46,
+          "hf_top2_gap": 0.03125
+        }
+      ],
+      "tokens_before_first_divergence": 0.964321608040201,
+      "steps": 1499,
+      "preemptions": 75,
+      "seconds": 45.78326674999971
+    }
+  }
+}

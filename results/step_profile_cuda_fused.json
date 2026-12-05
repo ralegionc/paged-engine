@@ -1,0 +1,53 @@
+{
+  "attn_backend": "cuda",
+  "prefill_backend": "torch",
+  "fused_ops": true,
+  "steps": 100,
+  "wall_ms_per_step": 39.701490639999975,
+  "wall_ms_per_step_profiled": 52.99454133000381,
+  "kernel_ms_per_step": 17.615118390000642,
+  "gpu_busy_ms_per_step": 17.615118390000642,
+  "gpu_busy_fraction_of_unprofiled_wall": 0.44368909343300805,
+  "kernels_per_step": 615.36,
+  "decode_tokens_per_step": 127.51,
+  "prefill_tokens_per_step": 100.59,
+  "host_prepare_ms_per_step": 1.8812907500023357,
+  "kernel_ms_per_step_by_range": {
+    "linear": 6.574079890000322,
+    "other": 3.858683920000205,
+    "attn_prefill": 3.297318490000052,
+    "lm_head": 2.2271220899999857,
+    "activation": 1.1141232900000924,
+    "attn_decode": 0.2593755299998622,
+    "kv_write": 0.15500743000015477,
+    "norm": 0.0929151699999693,
+    "rope": 0.036492579999999795
+  },
+  "gpu_span_ms_per_step_by_range": {
+    "attn_prefill": 9.87056632000005,
+    "linear": 6.696354190000147,
+    "attn_decode": 5.202798300000061,
+    "lm_head": 2.2280004899999617,
+    "activation": 1.4471221600000534,
+    "kv_write": 0.8757892400000366,
+    "norm": 0.2222345900003425,
+    "rope": 0.16372825000011249
+  },
+  "top_kernels_ms_per_step": {
+    "turing_fp16_s1688gemm_fp16_128x128_ldg8_f2f_tn": 3.530542100000171,
+    "void (anonymous namespace)::paged_decode_kernel<__half, __half, 64, 8, 4, 2, true>(__half ": 3.3109897699997823,
+    "turing_fp16_s1688gemm_fp16_256x128_ldg8_f2f_tn": 2.197324740000033,
+    "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native:": 1.1534859400000346,
+    "void at::native::elementwise_kernel<128, 2, at::native::gpu_kernel_impl_nocast<at::native:": 0.8781867800001221,
+    "turing_fp16_s1688gemm_fp16_256x64_sliced1x2_ldg8_f2f_tn": 0.7156927199999579,
+    "void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::Tenso": 0.603339369999811,
+    "volta_sgemm_64x64_nn": 0.4766118899999879,
+    "turing_fp16_s1688gemm_fp16_128x256_ldg8_f2f_tn": 0.4498723100000156,
+    "volta_sgemm_128x64_tn": 0.3851443900000196,
+    "turing_fp16_s1688gemm_fp16_64x64_sliced1x4_ldg8_relu_f2f_tn": 0.32967527999999696,
+    "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<float, at::native::ArgMaxOps<f": 0.30940387000000674,
+    "void at::native::vectorized_elementwise_kernel<4, at::native::float16_copy_kernel_cuda(at:": 0.2900481099999185,
+    "turing_fp16_s1688gemm_fp16_64x64_sliced1x4_ldg8_f2f_tn": 0.2887128299999668,
+    "void (anonymous namespace)::softmax_warp_forward<float, float, float, 10, false, false>(fl": 0.27410290000002374
+  }
+}

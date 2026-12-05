@@ -1,0 +1,53 @@
+{
+  "attn_backend": "cuda",
+  "prefill_backend": "torch",
+  "fused_ops": false,
+  "steps": 100,
+  "wall_ms_per_step": 49.50630496000031,
+  "wall_ms_per_step_profiled": 72.75512144999993,
+  "kernel_ms_per_step": 19.991623389999873,
+  "gpu_busy_ms_per_step": 19.99162338999987,
+  "gpu_busy_fraction_of_unprofiled_wall": 0.40381974389226866,
+  "kernels_per_step": 1318.36,
+  "decode_tokens_per_step": 127.51,
+  "prefill_tokens_per_step": 100.59,
+  "host_prepare_ms_per_step": 1.9552608199865062,
+  "kernel_ms_per_step_by_range": {
+    "linear": 6.738686030000066,
+    "other": 3.8357149800000627,
+    "attn_prefill": 3.301914490000662,
+    "lm_head": 2.2251173500000814,
+    "norm": 1.3667743899992695,
+    "activation": 1.1168112299999127,
+    "rope": 0.9899077900004586,
+    "attn_decode": 0.2534234099996514,
+    "kv_write": 0.16327371999970766
+  },
+  "gpu_span_ms_per_step_by_range": {
+    "norm": 10.176840100000042,
+    "rope": 10.12515304999994,
+    "attn_prefill": 9.92905597999996,
+    "linear": 6.833564439999932,
+    "attn_decode": 5.345423739999745,
+    "lm_head": 2.2264053400000403,
+    "activation": 1.2998003499998727,
+    "kv_write": 0.8773492700000367
+  },
+  "top_kernels_ms_per_step": {
+    "turing_fp16_s1688gemm_fp16_128x128_ldg8_f2f_tn": 3.572124819999925,
+    "void (anonymous namespace)::paged_decode_kernel<__half, __half, 64, 8, 4, 2, true>(__half ": 3.337397289999942,
+    "turing_fp16_s1688gemm_fp16_256x128_ldg8_f2f_tn": 2.288028889999998,
+    "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native:": 1.863529380000644,
+    "void at::native::elementwise_kernel<128, 2, at::native::gpu_kernel_impl_nocast<at::native:": 1.1149253800005678,
+    "void at::native::unrolled_elementwise_kernel<at::native::direct_copy_kernel_cuda(at::Tenso": 0.8872978300000687,
+    "turing_fp16_s1688gemm_fp16_256x64_sliced1x2_ldg8_f2f_tn": 0.7286836400000337,
+    "void at::native::vectorized_elementwise_kernel<4, at::native::float16_copy_kernel_cuda(at:": 0.48189320999976776,
+    "volta_sgemm_64x64_nn": 0.4798698800000839,
+    "turing_fp16_s1688gemm_fp16_128x256_ldg8_f2f_tn": 0.45970832000001677,
+    "volta_sgemm_128x64_tn": 0.3984916300000815,
+    "turing_fp16_s1688gemm_fp16_64x64_sliced1x4_ldg8_relu_f2f_tn": 0.3229115099999853,
+    "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<float, at::native::ArgMaxOps<f": 0.3093649299999884,
+    "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<float, at::native::MeanOps<flo": 0.3092596000000522,
+    "turing_fp16_s1688gemm_fp16_64x64_sliced1x4_ldg8_f2f_tn": 0.29140688000001963
+  }
+}
