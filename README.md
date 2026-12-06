@@ -1,6 +1,6 @@
 # paged-engine
 
-A small LLM inference engine written from scratch in about 960 lines of PyTorch, plus fused paged-attention decode kernels in **Triton** and **CUDA**. It has a **paged KV cache**, **continuous batching**, **chunked prefill** and **preemption by recomputation**. It loads real Hugging Face checkpoints (Qwen2 and Llama architectures) and checks its greedy outputs against Hugging Face **token for token**, and benchmarks itself against vLLM, FlashInfer and vLLM's kernels on the same requests and caches. On a T4, with CUDA graphs for decode steps, it serves the same requests 12% faster than vLLM 0.34 run in the same session.
+A small LLM inference engine written from scratch in about 960 lines of PyTorch, plus fused paged-attention decode kernels in **Triton** and **CUDA**. It has a **paged KV cache**, **continuous batching**, **chunked prefill** and **preemption by recomputation**. It loads real Hugging Face checkpoints (Qwen2 and Llama architectures) and checks its greedy outputs against Hugging Face **token for token**, and benchmarks itself against vLLM, FlashInfer and vLLM's kernels on the same requests and caches. On a T4, with CUDA graphs and a tensor-core decode kernel, it serves the same requests 11% faster than vLLM 0.34 run in the same session, and its decode kernel is 14% faster than FlashInfer's tensor-core decode.
 
 The goal is not to beat vLLM. It's to build the core of one, prove it computes the same thing, and measure where the remaining gap comes from.
 
@@ -215,16 +215,67 @@ Graphs add **25%** on top of the fused ops, which puts the engine **12% ahead of
 
 In fp32 every backend, including the fused norm and RoPE kernels and the CUDA graph path with its padded batches, matches Hugging Face token for token under batching, chunking and preemption. In fp16 every backend, including the original one, drifts on a few prompts. Those divergences are at tokens where Hugging Face's own top two logits are within 0.03 of each other (0 in several cases), so a different summation order is enough to flip the argmax, and prompt 20, for instance, flips under every backend. int8 is different in kind, as above.
 
+### Round three: tensor cores, per-channel int8, mixed graphs, a timeline
+
+Five more changes, all measured in one Kaggle session on the same T4 ([results/round3/](results/round3/)). All 309 tests pass on the GPU.
+
+**A tensor-core decode kernel.** In round two FlashInfer's tensor-core decode was 6% ahead of mine. The new kernel (`paged_decode_tc_kernel` in [paged_decode.cu](pagedengine/kernels/csrc/paged_decode.cu)) runs both products of attention on `mma.sync` (m16n8k8, the shape Turing has). The query heads that share one K/V head become the rows of the first product, padded to 16. The S = QK^T accumulator registers already have the layout the second product needs for P, so softmax happens in registers and P never touches shared memory. It covers fp16 with up to 8 query heads per K/V head and head size 64 or 128, and is switched on with `decode_tensor_cores=True`.
+
+| decode kernel, geo mean over the same cases | speed-up |
+|---|---|
+| tensor cores vs my CUDA-core kernel (117 cases) | 1.13x, faster in 94 |
+| tensor cores vs FlashInfer tensor-core decode (102 cases) | **1.14x**, faster in 74 |
+| tensor cores vs FlashInfer CUDA-core decode (68 cases it accepts) | 1.20x |
+| tensor cores vs vLLM 0.10 CUDA `paged_attention_v1` / `v2` | 1.69x / 1.46x |
+
+![Against production kernels](results/round3/fig_external.png)
+
+The win is largest with many sequences and long contexts (230 vs 169 GB/s at 256 sequences of up to 1,024 tokens). At small batches with short contexts the CUDA-core kernel is still a little faster, and on Qwen2.5-1.5B (6 query heads per K/V head) the two are level with FlashInfer.
+
+**int8 with per-channel K.** Round two found that an int8 cache with one scale per token broke the model (1 of 32 prompts matched Hugging Face), and that all the error was in K: Qwen's K has a few channels with large outliers from the projection bias, so one scale per token wastes almost all of the 8 bits on them. Now K gets one scale per channel for each full cache block (the KIVI layout), and V keeps one per token. A channel scale needs the whole block, so each running sequence's last, unfinished block stays in fp16 in a small spare buffer; when a token fills the block, its 16 rows are quantised together and written. The write is two fused CUDA launches per layer instead of about 14 PyTorch operations.
+
+| prompts identical to Hugging Face, fp16 (roomy / chunked / preempt) | |
+|---|---|
+| fp16 cache | 26 / 28 / 24 |
+| int8, per-token K (round two) | 1 / 2 / 1 |
+| **int8, per-channel K** | **16 / 15 / 19** |
+| int8, per-channel K, with CUDA graphs | 21 / 17 / 19 |
+
+That is most of the way back, but not all of it. Speed is still the weak part: in the kernel int8 is only 6% faster than fp16 (and 9% slower than the per-token layout, which has fewer scales to read), and end to end it is slower than fp16 (2,464 vs 2,893 tok/s eager) because the extra write work costs more than the smaller reads save at these context lengths. int8 is worth it for memory (twice the sequences in the same cache), not for speed, on this card.
+
+**Graphs for steps with prefill.** About 21% of steps carry prompt tokens and could not be captured, because their shapes change every step. [pagedengine/piecewise.py](pagedengine/piecewise.py) captures each layer's work except attention (norms, projections, RoPE, the K/V write, the MLP) for token counts rounded up to a bucket (16 to 512), and runs attention eagerly between the pieces, the same split vLLM uses. With it 93% of steps replay from graphs instead of 79%. It did not pay off: throughput moved by -1% without tensor cores and +1% with them, inside the run-to-run noise. Steps with prefill take 40 to 100 ms against 26 ms for decode, so their cost is GPU work on many tokens, not launch overhead, and the launches it removes were a small part of them. It stays an option (`mixed_graphs=True`), off by default.
+
+**An Nsight Systems timeline.** [bench/nsys_steps.py](bench/nsys_steps.py) marks each engine step with an NVTX range, and [bench/plot_timeline.py](bench/plot_timeline.py) reads the exported trace and draws host launches against GPU kernels for one decode step of 128 sequences:
+
+![Timeline](results/round3/fig_timeline.png)
+
+Eager, the step takes 26.1 ms and the GPU is busy for 14.8 ms of it (57%): 374 kernels, each launched from Python, with gaps between them. With CUDA graphs the same work (393 kernels, counting the padded rows) is 8 launch calls, and the step takes 18.3 ms with the GPU busy 84% of the time. The remaining 16% is the step's own Python (scheduling, building the inputs, sampling).
+
+**Cleanups.** The two-pass merge is now the default; it beats the fused last-block merge by 12% (geo mean, faster in 105 of 117 cases). The split rule was refitted for it: one extra split now costs about 4 tokens of work instead of 16, so the rule splits more. The fitted rule is 1.06x slower than the best split count per case (geo mean). Its worst case is 2.16x, on Llama 1B, against 1.39x before the refit, so a few cases got worse. Holding each model out of the fit gives the same constants for two of the three models.
+
+**End to end, same session:**
+
+| engine | output tok/s |
+|---|---|
+| vLLM 0.34, eager | 2,351 |
+| CUDA decode + fused ops | 2,893 |
+| vLLM 0.34 (CUDA graphs, torch.compile) | 3,285 |
+| fused ops + CUDA graphs | 3,496 |
+| fused ops + CUDA graphs + tensor cores | 3,592 |
+| **fused ops + CUDA graphs + mixed graphs + tensor cores** | **3,635** |
+
+![Throughput, round three](results/round3/fig_throughput.png)
+
+The best configuration is **11% faster than vLLM** in the same session. Tensor cores add 3% end to end, much less than in the kernel benchmark, because decode attention is only about a fifth of a step's GPU time at this workload's context lengths. The eager configuration was run first and last in the session (2,863 and 2,893 tok/s), so the card did not drift. In fp32, CUDA graphs with mixed graphs still match Hugging Face on 32 of 32 prompts in all three scheduler settings; in fp16 the tensor-core paths match 25 to 28 of 32, the same as the other fp16 backends.
+
 ## Benchmarks
 
 Real ShareGPT conversations, sampled the way vLLM's own benchmark does: first human turn as the prompt, the real reply's length as the output length, `ignore_eos` so every engine does identical work. Results are in [End to end](#end-to-end) above. The Kaggle runner packs this repository into one script and runs a list of stages (tests, kernel sweeps, profiles, external baselines, throughput); every number in this README comes from [results/](results/).
 
 ## What's missing compared with vLLM
 
-- **CUDA graphs for mixed steps.** Only pure-decode steps are captured; the 21% of steps that carry prefill tokens still launch every kernel from Python.
-- **Fewer launches for the int8 path**, and per-channel K scales so that int8 keeps the model's outputs.
-- **The two-pass merge as default**, with the split costs refitted for it.
-- **Kernels for Ampere and newer**, where `cp.async`, bf16 and tensor-core decode (FlashInfer's winning path here) change the trade-offs.
+- **int8 that pays for itself in speed.** Per-channel K fixed most of the accuracy, but the write path still costs more than the smaller reads save on a T4.
+- **Kernels for Ampere and newer**, where `cp.async`, bf16 and the larger m16n8k16 tensor-core shape change the trade-offs. Everything here is Turing only.
 - **Prefix caching**, **speculative decoding**, **tensor parallelism**, **sampling on the GPU without a host sync per step**.
 
 ## Run it
@@ -237,7 +288,9 @@ python bench/kernel_bench.py --quick          # needs a CUDA GPU; the CUDA kerne
 python bench/kernel_bench.py --split-sweep   # then: python bench/fit_splits.py results/splits_T4.json
 python bench/external.py --quick              # needs flashinfer and/or vllm installed
 PAGED_ENGINE_PROFILE_RANGES=1 python bench/step_profile.py --attn-backend cuda --fused-ops
-python bench/throughput.py --engine ours --attn-backend cuda --fused-ops --cuda-graphs
+python bench/throughput.py --engine ours --attn-backend cuda --fused-ops --cuda-graphs --tensor-cores
+nsys profile -t cuda,nvtx --capture-range=cudaProfilerApi --cuda-graph-trace=node -o eager python bench/nsys_steps.py --fused-ops
+nsys export --type sqlite -o eager.sqlite eager.nsys-rep; python bench/plot_timeline.py eager.sqlite --labels eager
 python bench/plot_kernels.py results/kernels_T4.json
 ```
 
@@ -245,7 +298,7 @@ python bench/plot_kernels.py results/kernels_T4.json
 from pagedengine import LLMEngine, SamplingParams
 
 engine = LLMEngine("Qwen/Qwen2.5-0.5B-Instruct", kv_cache_gb=1.0, attn_backend="cuda", fused_ops=True,
-                   cuda_graphs=True)
+                   cuda_graphs=True, decode_tensor_cores=True)
 out = engine.generate(["The capital of France is"], SamplingParams(max_tokens=20))
 print(out[0].text)
 ```

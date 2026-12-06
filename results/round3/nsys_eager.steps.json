@@ -1,0 +1,112 @@
+{
+ "config": {
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "fused_ops": true,
+  "cuda_graphs": false,
+  "mixed_graphs": false,
+  "tensor_cores": false,
+  "num_prompts": 500,
+  "skip_steps": 200,
+  "steps": 12,
+  "kineto": null,
+  "steps_out": "results/nsys_eager.steps.json"
+ },
+ "steps": [
+  {
+   "step": 0,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 704,
+   "ms": 92.02192700013256
+  },
+  {
+   "step": 1,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 260,
+   "ms": 59.29226300031587
+  },
+  {
+   "step": 2,
+   "kind": "decode",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 0,
+   "ms": 25.77016899977025
+  },
+  {
+   "step": 3,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 688,
+   "ms": 96.80220100017323
+  },
+  {
+   "step": 4,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 16,
+   "ms": 41.47583499980101
+  },
+  {
+   "step": 5,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 426,
+   "ms": 55.805222000344656
+  },
+  {
+   "step": 6,
+   "kind": "decode",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 0,
+   "ms": 25.79597600015404
+  },
+  {
+   "step": 7,
+   "kind": "decode",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 0,
+   "ms": 25.167044999761856
+  },
+  {
+   "step": 8,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 43,
+   "ms": 42.0894059998318
+  },
+  {
+   "step": 9,
+   "kind": "decode",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 0,
+   "ms": 25.648916000136524
+  },
+  {
+   "step": 10,
+   "kind": "mixed",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 377,
+   "ms": 58.80701099977159
+  },
+  {
+   "step": 11,
+   "kind": "decode",
+   "num_seqs": 128,
+   "graph": false,
+   "prefill_tokens": 0,
+   "ms": 26.161164000768622
+  }
+ ]
+}

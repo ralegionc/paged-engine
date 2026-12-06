@@ -14,7 +14,7 @@ from .sequence import Sequence
 
 
 class BlockManager:
-    def __init__(self, num_blocks: int, block_size: int, watermark: float = 0.01) -> None:
+    def __init__(self, num_blocks: int, block_size: int, watermark: float = 0.01, num_tails: int = 0) -> None:
         if num_blocks <= 0 or block_size <= 0:
             raise ValueError("num_blocks and block_size must be positive")
         self.num_blocks = num_blocks
@@ -23,6 +23,10 @@ class BlockManager:
         self.watermark_blocks = int(watermark * num_blocks)
         self._free: deque[int] = deque(range(num_blocks))
         self._used: set[int] = set()
+        # Per-channel int8 caches keep each running sequence's unfinished block unquantised in a tail
+        # buffer with one block per sequence slot; a sequence holds one from its first step until it is
+        # freed (finished or preempted).
+        self._free_tails: deque[int] | None = deque(range(num_tails)) if num_tails else None
 
     @property
     def num_free_blocks(self) -> int:
@@ -48,6 +52,10 @@ class BlockManager:
             block = self._free.popleft()
             self._used.add(block)
             seq.block_table.append(block)
+        if self._free_tails is not None and seq.tail_slot is None:
+            if not self._free_tails:
+                raise RuntimeError("out of tail blocks: more running sequences than max_num_seqs")
+            seq.tail_slot = self._free_tails.popleft()
 
     def free(self, seq: Sequence) -> None:
         for block in seq.block_table:
@@ -56,3 +64,6 @@ class BlockManager:
             self._used.remove(block)
             self._free.append(block)
         seq.block_table = []
+        if self._free_tails is not None and seq.tail_slot is not None:
+            self._free_tails.append(seq.tail_slot)
+            seq.tail_slot = None

@@ -1,0 +1,43 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cuda",
+  "dtype": "float32",
+  "attn_backend": "cuda",
+  "kv_cache_dtype": "auto",
+  "prefill_backend": "torch",
+  "fused_ops": true,
+  "cuda_graphs": true,
+  "mixed_graphs": true,
+  "tensor_cores": false,
+  "num_prompts": 32,
+  "max_new_tokens": 128,
+  "configs": {
+    "roomy": {
+      "exact": 32,
+      "total": 32,
+      "divergences": [],
+      "tokens_before_first_divergence": 1.0,
+      "steps": 129,
+      "preemptions": 0,
+      "seconds": 4.905348465000316
+    },
+    "chunked": {
+      "exact": 32,
+      "total": 32,
+      "divergences": [],
+      "tokens_before_first_divergence": 1.0,
+      "steps": 365,
+      "preemptions": 0,
+      "seconds": 8.04673035399992
+    },
+    "preempt": {
+      "exact": 32,
+      "total": 32,
+      "divergences": [],
+      "tokens_before_first_divergence": 1.0,
+      "steps": 1494,
+      "preemptions": 75,
+      "seconds": 30.830311760000768
+    }
+  }
+}

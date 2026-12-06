@@ -33,19 +33,30 @@ def _load():
 
 
 def paged_decode_cuda(q, k_cache, v_cache, block_tables, context_lens, max_context_len, scale, num_splits=1,
-                      k_scales=None, v_scales=None, fused_merge=True):
-    """int8 caches need k_scales / v_scales ([num_blocks, block_size, KV] fp16). fused_merge=False uses a
-    second kernel to combine splits instead of the last-block-done merge (kept for benchmarking)."""
+                      k_scales=None, v_scales=None, fused_merge=False, k_tail=None, tail_idx=None, tensor_cores=False):
+    """int8 caches need k_scales / v_scales: per token ([num_blocks, block_size, KV] fp16 each) or, with k_tail and
+    tail_idx, per-channel K ([num_blocks, KV, D]). fused_merge=True merges splits in the last block to finish instead
+    of a second kernel. tensor_cores=True uses the mma.sync kernel where it applies (fp16, G <= 8)."""
     return _load().paged_decode(q, k_cache, v_cache, block_tables, context_lens, int(max_context_len), float(scale),
-                                int(num_splits), k_scales, v_scales, bool(fused_merge))
+                                int(num_splits), k_scales, v_scales, bool(fused_merge), k_tail, tail_idx,
+                                bool(tensor_cores))
 
 
 _OCC: dict = {}
 
 
-def blocks_per_sm(q, k_cache) -> int:
+def blocks_per_sm(q, k_cache, channel_k: bool = False, tensor_cores: bool = False) -> int:
     """Thread blocks of the kernel instantiation used for these tensors that fit on one SM."""
-    key = (q.device.index, q.dtype, k_cache.dtype, q.shape[-1], q.shape[1] // k_cache.shape[2])
+    key = (q.device.index, q.dtype, k_cache.dtype, q.shape[-1], q.shape[1] // k_cache.shape[2], channel_k, tensor_cores)
     if key not in _OCC:
-        _OCC[key] = int(_load().blocks_per_sm(q, k_cache))
+        _OCC[key] = int(_load().blocks_per_sm(q, k_cache, bool(channel_k), bool(tensor_cores)))
     return _OCC[key]
+
+
+def uses_tensor_cores(q, k_cache) -> bool:
+    return bool(_load().uses_tensor_cores(q, k_cache))
+
+
+def kv_write_int8(k, v, slots, tail_slots, flush, cache) -> None:
+    """Per-channel int8 write of one layer's new K/V rows (see csrc/paged_decode.cu, kv_write_int8)."""
+    _load().kv_write_int8(k, v, slots, tail_slots, flush, cache.k, cache.v, cache.k_scale, cache.v_scale, cache.k_tail)

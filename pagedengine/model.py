@@ -63,6 +63,15 @@ class Attention(nn.Module):
         self.o_proj = nn.Linear(self.q_size, cfg.hidden_size, bias=cfg.o_bias)
 
     def forward(self, x, positions, rope, kv_cache: LayerCache, meta: AttentionMetadata, fused: bool = False) -> torch.Tensor:
+        q = self.pre(x, positions, rope, kv_cache, meta, fused)
+        return self.post(paged_attention(q, kv_cache, meta))
+
+    def post(self, o: torch.Tensor) -> torch.Tensor:
+        with prange("linear"):
+            return self.o_proj(o.reshape(o.shape[0], self.q_size))
+
+    def pre(self, x, positions, rope, kv_cache: LayerCache, meta: AttentionMetadata, fused: bool = False) -> torch.Tensor:
+        """Projections, RoPE and the cache write: everything before attention. Returns q [n, H, D]."""
         n = x.shape[0]
         with prange("linear"):
             qkv = self.qkv_proj(x)
@@ -78,10 +87,8 @@ class Attention(nn.Module):
             else:
                 q, k = rope(q, k, positions)
         with prange("kv_write"):
-            write_kv(k, v, kv_cache, meta.slot_mapping)
-        o = paged_attention(q, kv_cache, meta)
-        with prange("linear"):
-            return self.o_proj(o.reshape(n, self.q_size))
+            write_kv(k, v, kv_cache, meta.slot_mapping, meta)
+        return q
 
 
 class MLP(nn.Module):

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from pagedengine.kernels import (SPLIT_CANDIDATES, decode_torch, default_num_splits, paged_decode,  # noqa: E402
-                                 quantize_kv, wave_num_splits)
+                                 quantize_k_channel, quantize_kv, wave_num_splits)
 
 # name: (query heads, kv heads, head_dim)
 MODELS = {
@@ -32,12 +32,14 @@ MODELS = {
     "llama1b": (32, 8, 64),  # Llama-3.2-1B
     "qwen1.5b": (12, 2, 128),  # Qwen2.5-1.5B
 }
-VARIANTS = ["torch", "torch-memeff", "triton", "triton-nosplit", "cuda", "cuda-nosplit", "cuda-2pass", "cuda-oldsplit",
-            "cuda-int8"]
-# cuda         fused kernel, occupancy-aware split rule, splits merged by the last block (one launch)
-# cuda-2pass   same splits, merged by a second kernel (the first version)
-# cuda-oldsplit  the first split rule (about 4 programs per SM), fused merge
-# cuda-int8    int8 cache with fp16 per-(token, head) scales; bandwidth counts the int8 bytes
+VARIANTS = ["torch", "torch-memeff", "triton", "triton-nosplit", "cuda", "cuda-nosplit", "cuda-fused", "cuda-oldsplit",
+            "cuda-tc", "cuda-int8tok", "cuda-int8"]
+# cuda         CUDA-core kernel, occupancy-aware split rule, splits merged by a second kernel (default since round 3)
+# cuda-fused   same splits, merged by the last block to finish (one launch; the round-2 default)
+# cuda-oldsplit  the first split rule (about 4 programs per SM)
+# cuda-tc      tensor-core (mma.sync) kernel, same split rule with its own occupancy
+# cuda-int8tok int8 cache with fp16 per-(token, head) scales for K and V; bandwidth counts the int8 bytes
+# cuda-int8    int8 cache, K scaled per (block, head, channel), each sequence's last partial block in fp16
 MAX_TOKENS = 1 << 18  # cap on batch x context so the torch path's padded copies fit
 
 
@@ -60,8 +62,10 @@ def make_case(model, batch, ctx, pattern, block_size, dtype, seed=0):
     return q, k, v, table.cuda(), lens_t, lens
 
 
-def min_bytes(q, k, lens, int8=False):
-    _, _, KV, D = k.shape
+def min_bytes(q, k, lens, int8=False, channel=False):
+    _, BS, KV, D = k.shape
+    if channel:  # int8 K rows plus a block's D scales, int8 V rows plus a scale (tail rows counted as int8)
+        return sum(lens) * KV * (2 * D + 2 + 2 * D / BS) + 2 * q.numel() * q.element_size()
     per_row = D + 2 if int8 else D * k.element_size()  # int8 rows carry a 2-byte scale
     return 2 * sum(lens) * KV * per_row + 2 * q.numel() * q.element_size()
 
@@ -93,8 +97,10 @@ def num_splits_for(variant, q, k, max_len):
         return default_num_splits(q.shape[0], k.shape[2], max_len, sms)
     from pagedengine.kernels.cuda_decode import blocks_per_sm
 
-    kk = torch.empty(1, 1, k.shape[2], k.shape[3], dtype=torch.int8 if variant == "cuda-int8" else k.dtype, device=k.device)
-    return wave_num_splits(q.shape[0], k.shape[2], max_len, sms, blocks_per_sm(q, kk))
+    int8 = variant.startswith("cuda-int8")
+    kk = torch.empty(1, 1, k.shape[2], k.shape[3], dtype=torch.int8 if int8 else k.dtype, device=k.device)
+    return wave_num_splits(q.shape[0], k.shape[2], max_len, sms,
+                           blocks_per_sm(q, kk, variant == "cuda-int8", variant == "cuda-tc"))
 
 
 def runner(variant, q, k, v, bt, cl, max_len):
@@ -105,13 +111,24 @@ def runner(variant, q, k, v, bt, cl, max_len):
         bt64, cl64 = bt.long(), cl.long()
         return lambda: decode_torch_memeff(q, k, v, bt64, cl64)
     splits = num_splits_for(variant, q, k, max_len)
-    if variant == "cuda-int8":
+    if variant == "cuda-int8tok":
         k8, ks = quantize_kv(k)
         v8, vs = quantize_kv(v)
         return lambda: paged_decode(q, k8, v8, bt, cl, max_len, backend="cuda", num_splits=splits, k_scales=ks, v_scales=vs)
+    if variant == "cuda-int8":
+        k8, ks = quantize_k_channel(k)
+        v8, vs = quantize_kv(v)
+        B, BS = q.shape[0], k.shape[1]
+        kt = torch.empty(B, BS, k.shape[2], k.shape[3], dtype=k.dtype, device=k.device)
+        for b, n in enumerate(cl.tolist()):  # each sequence's partial last block, unquantised
+            if n % BS:
+                kt[b] = k[int(bt[b, n // BS])]
+        ti = torch.arange(B, dtype=torch.int32, device=k.device)
+        return lambda: paged_decode(q, k8, v8, bt, cl, max_len, backend="cuda", num_splits=splits, k_scales=ks,
+                                    v_scales=vs, k_tail=kt, tail_idx=ti)
     backend = variant.split("-")[0]
-    fused = variant != "cuda-2pass"
-    return lambda: paged_decode(q, k, v, bt, cl, max_len, backend=backend, num_splits=splits, fused_merge=fused)
+    return lambda: paged_decode(q, k, v, bt, cl, max_len, backend=backend, num_splits=splits,
+                                fused_merge=variant in ("cuda-fused", "cuda-oldsplit"), tensor_cores=variant == "cuda-tc")
 
 
 def bench(fn):
@@ -198,7 +215,7 @@ def run_case(model, batch, ctx, pattern, block_size, dtype, variants, check=True
         except RuntimeError as e:  # e.g. no SDPA kernel accepts these inputs
             rows.append({"variant": var, "error": str(e)[:300]})
             continue
-        nb = min_bytes(q, k, lens, int8=var == "cuda-int8")
+        nb = min_bytes(q, k, lens, int8=var.startswith("cuda-int8"), channel=var == "cuda-int8")
         rows.append({"variant": var, "seconds": t, "gbps": nb / t / 1e9, "wall_seconds": t_wall,
                      "max_abs_err": err, "num_splits": num_splits_for(var, q, k, max_len)})
     base = dict(model=model, batch=batch, ctx=ctx, pattern=pattern, block_size=block_size, dtype=str(dtype).split(".")[-1],

@@ -30,7 +30,8 @@ def run_ours(args, requests):
         args.model, dtype=args.dtype, kv_cache_gb=args.kv_cache_gb, max_num_seqs=args.max_num_seqs,
         max_num_batched_tokens=args.max_num_batched_tokens, max_model_len=args.max_model_len,
         attn_backend=args.attn_backend, kv_cache_dtype=args.kv_cache_dtype, prefill_backend=args.prefill_backend,
-        fused_ops=args.fused_ops, cuda_graphs=args.cuda_graphs,
+        fused_ops=args.fused_ops, cuda_graphs=args.cuda_graphs, mixed_graphs=args.mixed_graphs,
+        decode_tensor_cores=args.tensor_cores,
     )
     # Warm-up: big enough that decode runs both with and without split-K, so any Triton compile
     # and autotune happens here, not in the timed run (scripts/triton_compiles.py measures that cost).
@@ -48,8 +49,11 @@ def run_ours(args, requests):
         "host_overhead_fraction": sum(s["schedule_prepare"] for s in trace) / sum(s["duration"] for s in trace),
         "mixed_steps_fraction": sum(1 for s in trace if s["prefill_tokens"] and s["decode_tokens"]) / len(trace),
         "graph_steps_fraction": sum(1 for s in trace if s.get("graph")) / len(trace),
-        "graph_capture_seconds": engine.graph_runner.capture_seconds if engine.graph_runner else 0.0,
-        "num_graphs": len(engine.graph_runner.graphs) if engine.graph_runner else 0,
+        "mixed_graph_steps_fraction": sum(1 for s in trace if s.get("graph") == "mixed") / len(trace),
+        "graph_capture_seconds": (engine.graph_runner.capture_seconds if engine.graph_runner else 0.0)
+        + (engine.mixed_runner.capture_seconds if engine.mixed_runner else 0.0),
+        "num_graphs": (len(engine.graph_runner.graphs) if engine.graph_runner else 0)
+        + (len(engine.mixed_runner.graphs) if engine.mixed_runner else 0),
         "step_trace": trace,
     }
     return t.seconds, [len(o.token_ids) for o in outs], extra
@@ -112,10 +116,12 @@ def main() -> None:
     ap.add_argument("--kv-cache-gb", type=float, default=6.0)
     ap.add_argument("--vllm-gpu-util", type=float, default=0.85)
     ap.add_argument("--attn-backend", default="torch", choices=["torch", "triton", "cuda"], help="decode attention (ours)")
-    ap.add_argument("--kv-cache-dtype", default="auto", choices=["auto", "int8"])
+    ap.add_argument("--kv-cache-dtype", default="auto", choices=["auto", "int8", "int8-token"])
     ap.add_argument("--prefill-backend", default="torch", choices=["torch", "triton"])
     ap.add_argument("--fused-ops", action="store_true", help="Triton add+RMSNorm and RoPE")
     ap.add_argument("--cuda-graphs", action="store_true", help="replay pure-decode steps from CUDA graphs")
+    ap.add_argument("--mixed-graphs", action="store_true", help="also piecewise graphs for steps with prefill")
+    ap.add_argument("--tensor-cores", action="store_true", help="tensor-core decode kernel (fp16, G <= 8)")
     ap.add_argument("--hf-batch-size", type=int, default=32)
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
@@ -141,7 +147,7 @@ def main() -> None:
         "config": {k: v for k, v in vars(args).items() if k != "out"}, "env": environment(), **extra,
     }
     if args.engine == "ours":
-        result["engine"] = ("ours" if args.attn_backend == "torch" else f"ours-{args.attn_backend}") +             ("-tprefill" if args.prefill_backend == "triton" else "") + ("-fused" if args.fused_ops else "") + ("-int8" if args.kv_cache_dtype == "int8" else "") + ("-graphs" if args.cuda_graphs else "")
+        result["engine"] = ("ours" if args.attn_backend == "torch" else f"ours-{args.attn_backend}") +             ("-tprefill" if args.prefill_backend == "triton" else "") + ("-fused" if args.fused_ops else "") + ("-int8" if args.kv_cache_dtype == "int8" else "") + ("-int8tok" if args.kv_cache_dtype == "int8-token" else "") + ("-tc" if args.tensor_cores else "") + ("-graphs" if args.cuda_graphs else "") + ("-mixed" if args.mixed_graphs else "")
     print(f"{result['engine']}: {len(requests)} requests in {seconds:.1f}s | "
           f"{result['requests_per_s']:.2f} req/s | {result['output_tokens_per_s']:.0f} output tok/s")
     tag = result["engine"]

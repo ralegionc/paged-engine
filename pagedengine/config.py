@@ -102,8 +102,12 @@ class EngineConfig:
     attn_backend: str = "torch"  # decode attention: torch (gather + SDPA), triton, cuda
     prefill_backend: str = "torch"  # prefill attention: torch (gather + SDPA per chunk) or triton (fused, one launch)
     fused_ops: bool = False  # Triton residual-add + RMSNorm and RoPE kernels (fewer launches; CUDA only)
-    kv_cache_dtype: str = "auto"  # auto (the model dtype) or int8 (per-token-head scales; torch or cuda backend)
+    # auto (the model dtype); int8 (per-channel K scales per block, unfinished blocks kept unquantised, V per token);
+    # int8-token (per-(token, head) scales for K and V, the first int8 layout, kept for comparison)
+    kv_cache_dtype: str = "auto"
     cuda_graphs: bool = False  # replay pure-decode steps from captured CUDA graphs (cuda backend only)
+    mixed_graphs: bool = False  # also capture steps with prefill tokens, everything but attention (needs fused_ops)
+    decode_tensor_cores: bool = False  # cuda backend: tensor-core (mma.sync) decode kernel for fp16, G <= 8
 
     def torch_dtype(self) -> torch.dtype:
         if self.dtype != "auto":
@@ -119,11 +123,17 @@ class EngineConfig:
             raise ValueError(f"attn_backend must be torch, triton or cuda, not {self.attn_backend!r}")
         if self.prefill_backend not in ("torch", "triton"):
             raise ValueError(f"prefill_backend must be torch or triton, not {self.prefill_backend!r}")
-        if self.kv_cache_dtype not in ("auto", "int8"):
-            raise ValueError(f"kv_cache_dtype must be auto or int8, not {self.kv_cache_dtype!r}")
+        if self.kv_cache_dtype not in ("auto", "int8", "int8-token"):
+            raise ValueError(f"kv_cache_dtype must be auto, int8 or int8-token, not {self.kv_cache_dtype!r}")
+        if self.kv_cache_dtype == "int8" and self.prefill_backend == "triton":
+            raise ValueError("the Triton prefill kernel reads per-token int8 only; use prefill_backend torch")
+        if self.mixed_graphs and not (self.cuda_graphs and self.fused_ops and self.kv_cache_dtype == "auto"):
+            raise ValueError("mixed_graphs needs cuda_graphs and fused_ops, with an fp16/fp32 cache")
+        if self.decode_tensor_cores and self.attn_backend != "cuda":
+            raise ValueError("decode_tensor_cores needs attn_backend='cuda'")
         if self.cuda_graphs and (self.attn_backend != "cuda" or not self.device.startswith("cuda")):
             raise ValueError("cuda_graphs needs attn_backend='cuda' on a CUDA device")
-        if self.kv_cache_dtype == "int8" and self.attn_backend == "triton":
+        if self.kv_cache_dtype != "auto" and self.attn_backend == "triton":
             raise ValueError("the Triton decode kernel does not read int8 caches; use attn_backend torch or cuda")
         if self.max_model_len > model.max_position_embeddings:
             raise ValueError(

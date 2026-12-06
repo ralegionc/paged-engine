@@ -31,7 +31,7 @@ import time
 
 import torch
 
-from .attention import AttentionMetadata
+from .attention import AttentionMetadata, channel_write_plan
 
 
 def batch_buckets(max_num_seqs: int) -> list[int]:
@@ -70,6 +70,15 @@ class DecodeGraphRunner:
         self.idx = torch.arange(self.max_batch, device=dev)
         self.tok[2].fill_(self.scratch_block * self.block_size)
         self.index_dtype = index_dtype
+        self.tensor_cores = cfg.decode_tensor_cores
+        # Per-channel int8 caches: where each row's K goes (tail block or -1), the block it finishes (if any)
+        # and its tail block. Padding rows use the scratch tail block and finish nothing.
+        self.channel_k = engine.channel_k
+        if self.channel_k:
+            self.scratch_tail = engine.scratch_tail
+            self.tail_slots = torch.full((self.max_batch,), self.scratch_tail * self.block_size, dtype=torch.long, device=dev)
+            self.flush = torch.full((self.max_batch, 4), -1, dtype=torch.int32, device=dev)
+            self.tails = torch.full((self.max_batch,), self.scratch_tail, dtype=index_dtype, device=dev)
         self.graphs: dict[tuple[int, int], torch.cuda.CUDAGraph] = {}
         # Each graph's output is the final hidden state [b, hidden]: small, so every graph keeps its own.
         # The LM head runs eagerly on the real rows only (graph-held logits would be b x vocab floats each).
@@ -91,7 +100,10 @@ class DecodeGraphRunner:
         return AttentionMetadata(
             slot_mapping=self.tok[2, :b], block_size=self.block_size, decode_token_idx=self.idx[:b],
             decode_block_tables=self.tables[:b, : -(-L // self.block_size)], decode_context_lens=self.lens[:b],
-            decode_max_len=L, decode_backend=self.backend,
+            decode_max_len=L, decode_backend=self.backend, decode_tensor_cores=self.tensor_cores,
+            kv_tail_slots=self.tail_slots[:b] if self.channel_k else None,
+            kv_flush=self.flush[:b] if self.channel_k else None,
+            decode_tail_idx=self.tails[:b] if self.channel_k else None,
         )
 
     def _forward(self, b: int, L: int) -> torch.Tensor:
@@ -144,6 +156,18 @@ class DecodeGraphRunner:
         self.tok[:, :b].copy_(torch.tensor([ids, pos, slots], dtype=torch.long))
         self.tables[:b, :width].copy_(torch.tensor(tables, dtype=self.index_dtype))
         self.lens[:b].copy_(torch.tensor(lens_b, dtype=self.index_dtype))
+        if self.channel_k:
+            st = self.scratch_tail
+            tslots, flush, tails = [st * bs] * b, [[-1, 0, 0, 0] for _ in range(b)], [st] * b
+            for i, (s, ln) in enumerate(zip(seqs, lens)):
+                tails[i] = s.tail_slot
+                ts, fl = channel_write_plan(s.block_table, s.tail_slot, ln - 1, ln, i, bs)
+                tslots[i] = ts[0]
+                if fl:  # this token fills its block: quantise the block now
+                    flush[i] = fl[0]
+            self.tail_slots[:b].copy_(torch.tensor(tslots, dtype=torch.long))
+            self.flush[:b].copy_(torch.tensor(flush, dtype=torch.int32))
+            self.tails[:b].copy_(torch.tensor(tails, dtype=self.index_dtype))
         if self.capture:
             self.graphs[key].replay()
             hidden = self.hidden[key]

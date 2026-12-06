@@ -1,0 +1,276 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "device": "cuda",
+  "dtype": "float16",
+  "attn_backend": "cuda",
+  "kv_cache_dtype": "int8",
+  "prefill_backend": "torch",
+  "fused_ops": false,
+  "cuda_graphs": false,
+  "mixed_graphs": false,
+  "tensor_cores": false,
+  "num_prompts": 32,
+  "max_new_tokens": 128,
+  "configs": {
+    "roomy": {
+      "exact": 16,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 0,
+          "position": 16,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 2,
+          "position": 49,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 3,
+          "position": 88,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 5,
+          "position": 26,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 6,
+          "position": 121,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 7,
+          "position": 37,
+          "hf_top2_gap": 0.046875
+        },
+        {
+          "prompt": 10,
+          "position": 4,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 11,
+          "position": 112,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 12,
+          "position": 105,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 13,
+          "position": 19,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 19,
+          "position": 69,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 20,
+          "position": 33,
+          "hf_top2_gap": 0.0234375
+        },
+        {
+          "prompt": 24,
+          "position": 42,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 27,
+          "position": 92,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 29,
+          "position": 111,
+          "hf_top2_gap": 0.0078125
+        },
+        {
+          "prompt": 30,
+          "position": 23,
+          "hf_top2_gap": 0.0
+        }
+      ],
+      "tokens_before_first_divergence": 0.7341708542713568,
+      "steps": 129,
+      "preemptions": 0,
+      "seconds": 4.7162964819999615
+    },
+    "chunked": {
+      "exact": 15,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 0,
+          "position": 16,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 1,
+          "position": 46,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 3,
+          "position": 88,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 5,
+          "position": 26,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 6,
+          "position": 83,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 7,
+          "position": 37,
+          "hf_top2_gap": 0.046875
+        },
+        {
+          "prompt": 10,
+          "position": 4,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 12,
+          "position": 41,
+          "hf_top2_gap": 0.125
+        },
+        {
+          "prompt": 13,
+          "position": 19,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 15,
+          "position": 118,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 20,
+          "position": 33,
+          "hf_top2_gap": 0.0234375
+        },
+        {
+          "prompt": 21,
+          "position": 27,
+          "hf_top2_gap": 0.046875
+        },
+        {
+          "prompt": 24,
+          "position": 42,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 26,
+          "position": 1,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 27,
+          "position": 92,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 29,
+          "position": 111,
+          "hf_top2_gap": 0.0078125
+        },
+        {
+          "prompt": 30,
+          "position": 43,
+          "hf_top2_gap": 0.03125
+        }
+      ],
+      "tokens_before_first_divergence": 0.671859296482412,
+      "steps": 365,
+      "preemptions": 0,
+      "seconds": 13.32113979299993
+    },
+    "preempt": {
+      "exact": 19,
+      "total": 32,
+      "divergences": [
+        {
+          "prompt": 0,
+          "position": 16,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 3,
+          "position": 88,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 4,
+          "position": 39,
+          "hf_top2_gap": 0.046875
+        },
+        {
+          "prompt": 5,
+          "position": 26,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 6,
+          "position": 83,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 7,
+          "position": 37,
+          "hf_top2_gap": 0.046875
+        },
+        {
+          "prompt": 11,
+          "position": 35,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 20,
+          "position": 27,
+          "hf_top2_gap": 0.03125
+        },
+        {
+          "prompt": 24,
+          "position": 42,
+          "hf_top2_gap": 0.0
+        },
+        {
+          "prompt": 27,
+          "position": 92,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 28,
+          "position": 24,
+          "hf_top2_gap": 0.015625
+        },
+        {
+          "prompt": 29,
+          "position": 111,
+          "hf_top2_gap": 0.0078125
+        },
+        {
+          "prompt": 30,
+          "position": 43,
+          "hf_top2_gap": 0.03125
+        }
+      ],
+      "tokens_before_first_divergence": 0.7592964824120603,
+      "steps": 1494,
+      "preemptions": 75,
+      "seconds": 40.889330728999994
+    }
+  }
+}

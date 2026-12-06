@@ -153,9 +153,9 @@ def main(path):
     print("figures written to", out)
 
 
-EXT_COLORS = {"cuda": "#f47230", "triton": "#257de0", "vllm-triton": "#2e9e5b", "vllm-v1": "#8a5cc9",
+EXT_COLORS = {"cuda": "#f47230", "cuda-tc": "#b34700", "triton": "#257de0", "vllm-triton": "#2e9e5b", "vllm-v1": "#8a5cc9",
               "vllm-v2": "#c25a9e", "flashinfer": "#1fa6a6", "flashinfer-tc": "#127373"}
-EXT_LABELS = {"cuda": "this repo, CUDA", "triton": "this repo, Triton", "vllm-triton": "vLLM 0.34 Triton (its T4 path)",
+EXT_LABELS = {"cuda": "this repo, CUDA", "cuda-tc": "this repo, CUDA tensor cores", "triton": "this repo, Triton", "vllm-triton": "vLLM 0.34 Triton (its T4 path)",
               "vllm-v1": "vLLM 0.10 CUDA paged_attention_v1", "vllm-v2": "vLLM 0.10 CUDA paged_attention_v2",
               "flashinfer": "FlashInfer decode", "flashinfer-tc": "FlashInfer decode, tensor cores"}
 
@@ -298,7 +298,11 @@ def plot_throughput(paths, out, fname="fig_throughput.png", title="500 ShareGPT 
     nice = {"ours": "gather + SDPA", "ours-triton": "Triton decode", "ours-cuda": "CUDA decode",
             "ours-cuda-fused": "CUDA decode + fused ops", "ours-cuda-fused-int8": "CUDA decode + fused ops + int8 KV",
             "ours-cuda-graphs": "CUDA decode + CUDA graphs", "ours-cuda-fused-graphs": "CUDA decode + fused ops + CUDA graphs",
-            "vllm": "vLLM 0.34 (CUDA graphs)", "vllm-eager": "vLLM 0.34, eager"}
+            "vllm": "vLLM 0.34 (CUDA graphs)", "vllm-eager": "vLLM 0.34, eager",
+            "ours-cuda-fused-int8tok": "fused ops + int8 KV, per-token K", "ours-cuda-fused-int8-graphs": "fused ops + int8 KV + graphs",
+            "ours-cuda-fused-graphs-mixed": "fused ops + graphs + mixed graphs",
+            "ours-cuda-fused-tc-graphs": "fused ops + graphs + tensor cores",
+            "ours-cuda-fused-tc-graphs-mixed": "fused ops + graphs + mixed graphs + tensor cores"}
     fig, ax = plt.subplots(figsize=(7.6, 0.6 + 0.42 * len(rs)))
     for y, r in enumerate(rs):
         c = "#2e9e5b" if r["engine"].startswith("vllm") else ("#f47230" if "cuda" in r["engine"] else
@@ -333,6 +337,12 @@ if __name__ == "__main__":
     plot_external(sorted(d.glob("external_T4*.json")), d, copy)
     if (d / "splits_T4.json").exists():
         plot_split_rule(d / "splits_T4.json", d)
+    if d.name == "round3":  # one Kaggle session: every engine shares the card's power cap and clocks
+        plot_step_profiles([d / f"step_profile_{t}.json" for t in ("cuda_fused", "cuda_fused_tc_graphs_mixed")], d)
+        plot_throughput(sorted(d.glob("throughput_*.json")), d, "fig_throughput.png",
+                        "Round three, one session: 500 ShareGPT requests, Qwen2.5-0.5B fp16, one T4")
+        print("extra figures written")
+        sys.exit()
     plot_step_profiles([d / f"step_profile_{t}.json" for t in ("cuda", "cuda_fused", "cuda_tprefill_fused")], d)
     plot_throughput([f for f in sorted(d.glob("throughput_*.json")) if "graphs-session" not in f.name], d)
     # The CUDA-graphs run was a separate Kaggle session; its numbers get their own figure so sessions are not mixed.

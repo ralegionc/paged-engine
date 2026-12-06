@@ -32,6 +32,8 @@ def main() -> None:
     ap.add_argument("--prefill-backend", default="torch", choices=["torch", "triton"])
     ap.add_argument("--fused-ops", action="store_true")
     ap.add_argument("--cuda-graphs", action="store_true")
+    ap.add_argument("--mixed-graphs", action="store_true")
+    ap.add_argument("--tensor-cores", action="store_true")
     ap.add_argument("--num-prompts", type=int, default=500)
     ap.add_argument("--skip-steps", type=int, default=200)
     ap.add_argument("--steps", type=int, default=100)
@@ -42,7 +44,7 @@ def main() -> None:
 
     kw = dict(dtype="float16", kv_cache_gb=6.0, max_num_seqs=128, max_num_batched_tokens=2048, max_model_len=2048,
               attn_backend=args.attn_backend, prefill_backend=args.prefill_backend, fused_ops=args.fused_ops,
-              cuda_graphs=args.cuda_graphs)
+              cuda_graphs=args.cuda_graphs, mixed_graphs=args.mixed_graphs, decode_tensor_cores=args.tensor_cores)
     engine = LLMEngine(args.model, **kw)
     requests = load_requests(args.model, args.num_prompts, 0)
     engine.generate([p for p, _ in requests[:128]], SamplingParams(max_tokens=4, ignore_eos=True))  # compile / autotune
@@ -102,6 +104,8 @@ def main() -> None:
     result = {
         "attn_backend": args.attn_backend, "prefill_backend": args.prefill_backend, "fused_ops": args.fused_ops,
         "cuda_graphs": args.cuda_graphs, "graph_steps": sum(1 for s in plain_trace if s.get("graph")),
+        "mixed_graph_steps": sum(1 for s in plain_trace if s.get("graph") == "mixed"), "mixed_graphs": args.mixed_graphs,
+        "tensor_cores": args.tensor_cores,
         "steps": steps,
         "wall_ms_per_step": 1000 * wall_plain,
         "wall_ms_per_step_profiled": 1000 * wall_prof,
@@ -119,7 +123,7 @@ def main() -> None:
     print(json.dumps({k: v for k, v in result.items() if k != "top_kernels_ms_per_step"}, indent=1))
     for k, v in result["top_kernels_ms_per_step"].items():
         print(f"  {v:7.3f} ms  {k}")
-    tag = args.attn_backend + ("_tprefill" if args.prefill_backend == "triton" else "") + ("_fused" if args.fused_ops else "") + ("_graphs" if args.cuda_graphs else "")
+    tag = args.attn_backend + ("_tprefill" if args.prefill_backend == "triton" else "") + ("_fused" if args.fused_ops else "") + ("_tc" if args.tensor_cores else "") + ("_graphs" if args.cuda_graphs else "") + ("_mixed" if args.mixed_graphs else "")
     save(result, args.out or f"results/step_profile_{tag}.json")
 
 

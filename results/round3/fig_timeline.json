@@ -1,0 +1,32 @@
+{
+ "eager (fused ops)": {
+  "step_ms": 26.057571,
+  "gpu_busy_ms": 14.79469,
+  "gpu_ops": 374,
+  "host_launch_calls": 374,
+  "step": "step 2",
+  "kind": "decode",
+  "num_seqs": 128,
+  "graph": false
+ },
+ "CUDA graphs": {
+  "step_ms": 18.262126,
+  "gpu_busy_ms": 15.325649,
+  "gpu_ops": 393,
+  "host_launch_calls": 8,
+  "step": "step 2",
+  "kind": "decode",
+  "num_seqs": 128,
+  "graph": true
+ },
+ "graphs + mixed graphs + tensor cores": {
+  "step_ms": 18.198712,
+  "gpu_busy_ms": 15.131133,
+  "gpu_ops": 393,
+  "host_launch_calls": 8,
+  "step": "step 2",
+  "kind": "decode",
+  "num_seqs": 128,
+  "graph": true
+ }
+}

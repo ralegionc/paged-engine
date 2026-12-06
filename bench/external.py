@@ -32,7 +32,7 @@ import torch
 from kernel_bench import MAX_TOKENS, MODELS, ROOT, bench, gpu_time, make_case, min_bytes, runner  # noqa: E402
 from pagedengine.kernels import decode_torch  # noqa: E402
 
-OURS = ["cuda", "triton"]
+OURS = ["cuda", "cuda-tc", "triton"]
 EXTERNAL = ["flashinfer", "flashinfer-tc", "vllm-v1", "vllm-v2", "vllm-triton"]
 
 

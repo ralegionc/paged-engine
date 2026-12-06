@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from .attention import AttentionMetadata, LayerCache, PrefillChunk
+from .attention import AttentionMetadata, LayerCache, PrefillChunk, channel_write_plan
 from .block_manager import BlockManager
 from .config import EngineConfig, ModelConfig
 from .model import load_model
@@ -98,10 +98,14 @@ class LLMEngine:
         self.model = load_model(self.model_path, mc, self.device, self.dtype, cfg.max_model_len)
         self.model.fused = cfg.fused_ops
 
-        int8 = cfg.kv_cache_dtype == "int8"
-        # int8 rows carry a 2-byte fp16 scale per (token, KV head).
-        bytes_per_row = mc.head_dim + 2 if int8 else mc.head_dim * self.dtype.itemsize
-        bytes_per_block = 2 * mc.num_layers * cfg.block_size * mc.num_kv_heads * bytes_per_row
+        int8 = cfg.kv_cache_dtype in ("int8", "int8-token")
+        channel = cfg.kv_cache_dtype == "int8"
+        bs, kv, hd = cfg.block_size, mc.num_kv_heads, mc.head_dim
+        if channel:  # int8 K and V, a V scale per (token, head), a K scale per (head, channel)
+            bytes_per_block = mc.num_layers * (2 * bs * kv * hd + 2 * bs * kv + 2 * kv * hd)
+        else:  # per-token int8 rows carry a 2-byte fp16 scale per (token, KV head)
+            bytes_per_row = hd + 2 if int8 else hd * self.dtype.itemsize
+            bytes_per_block = 2 * mc.num_layers * bs * kv * bytes_per_row
         num_blocks = cfg.num_blocks or int(cfg.kv_cache_gb * 1024**3 // bytes_per_block)
         # One extra block that no sequence ever owns: padding rows of a CUDA-graph decode batch write
         # and read there, so a fixed-shape batch never touches a real sequence's cache.
@@ -113,13 +117,19 @@ class LLMEngine:
         def zeros(*s, dtype=cache_dtype):
             return torch.zeros(s, dtype=dtype, device=self.device)
 
+        # Per-channel int8: one unquantised tail block per sequence slot, plus one for CUDA-graph padding rows.
+        self.scratch_tail = cfg.max_num_seqs
+        k_scale_shape = (num_blocks + 1, kv, hd) if channel else shape[:3]
         self.kv_caches = [
             LayerCache(zeros(*shape), zeros(*shape),
+                       zeros(*k_scale_shape, dtype=torch.float16) if int8 else None,
                        zeros(*shape[:3], dtype=torch.float16) if int8 else None,
-                       zeros(*shape[:3], dtype=torch.float16) if int8 else None)
+                       zeros(cfg.max_num_seqs + 1, bs, kv, hd, dtype=self.dtype) if channel else None)
             for _ in range(mc.num_layers)
         ]
-        self.block_manager = BlockManager(num_blocks, cfg.block_size, cfg.watermark)
+        self.channel_k = channel
+        self.block_manager = BlockManager(num_blocks, cfg.block_size, cfg.watermark,
+                                          num_tails=cfg.max_num_seqs if channel else 0)
         self.scheduler = Scheduler(cfg, self.block_manager)
         self.sampler = Sampler()
         self.eos_token_ids = frozenset(mc.eos_token_ids)
@@ -130,6 +140,11 @@ class LLMEngine:
             from .cuda_graph import DecodeGraphRunner
 
             self.graph_runner = DecodeGraphRunner(self)
+        self.mixed_runner = None
+        if cfg.mixed_graphs:
+            from .piecewise import MixedGraphRunner
+
+            self.mixed_runner = MixedGraphRunner(self)
 
     # ------------------------------------------------------------------ requests
     @property
@@ -212,7 +227,12 @@ class LLMEngine:
             inputs = self._prepare(batch)
             t_prepared = time.perf_counter()
             sample_seqs, n_prefill, n_decode = inputs.sample_seqs, inputs.num_prefill_tokens, inputs.num_decode_tokens
-            hidden = self.model(inputs.input_ids, inputs.positions, self.kv_caches, inputs.meta)
+            if self.mixed_runner is not None:  # attention eager, everything else from piecewise graphs
+                hidden = self.mixed_runner.run(inputs.input_ids, inputs.positions, inputs.meta)
+                if hidden is not None:
+                    used_graph = "mixed"
+            if hidden is None:
+                hidden = self.model(inputs.input_ids, inputs.positions, self.kv_caches, inputs.meta)
             logits = self.model.compute_logits(hidden[inputs.sample_idx]) if sample_seqs else None
         next_tokens: list[int] = self.sampler(logits, sample_seqs) if sample_seqs else []  # .tolist() syncs
         now = time.perf_counter()
@@ -264,6 +284,10 @@ class LLMEngine:
         dec_lens: list[int] = []
         chunks: list[PrefillChunk] = []
         chunk_tables: list[list[int]] = []
+        tail_slots: list[int] = []  # per-channel int8 only
+        flush: list[list[int]] = []
+        dec_tails: list[int] = []
+        channel = self.channel_k
         sample_idx: list[int] = []
         sample_seqs: list[Sequence] = []
         cursor = n_prefill = 0
@@ -275,15 +299,21 @@ class LLMEngine:
             positions.extend(range(start, stop))
             table = seq.block_table
             slots.extend(table[p // bs] * bs + p % bs for p in range(start, stop))
+            tail = seq.tail_slot if channel else -1
+            if channel:
+                ts, fl = channel_write_plan(table, tail, start, stop, cursor, bs)
+                tail_slots.extend(ts)
+                flush.extend(fl)
             if n == 1:
                 dec_idx.append(cursor)
                 dec_tables.append(table[: -(-stop // bs)])
                 dec_lens.append(stop)
+                dec_tails.append(tail)
             else:
                 n_prefill += n
                 host_blocks = table[: -(-stop // bs)]
                 blocks = torch.tensor(host_blocks, dtype=torch.long, device=dev) if self.config.prefill_backend == "torch" else None
-                chunks.append(PrefillChunk(cursor, n, stop, blocks))
+                chunks.append(PrefillChunk(cursor, n, stop, blocks, tail))
                 chunk_tables.append(host_blocks)
             if stop == len(seq):  # the whole sequence is now in the cache: sample its next token
                 sample_idx.append(cursor + n - 1)
@@ -295,7 +325,11 @@ class LLMEngine:
             block_size=bs,
             prefill_chunks=tuple(chunks),
             prefill_backend=self.config.prefill_backend,
+            decode_tensor_cores=self.config.decode_tensor_cores,
         )
+        if channel:
+            meta.kv_tail_slots = torch.tensor(tail_slots, dtype=torch.long, device=dev)
+            meta.kv_flush = torch.tensor(flush, dtype=torch.int32, device=dev).view(-1, 4)
         if chunks and self.config.prefill_backend == "triton":
             from .kernels.triton_prefill import PrefillBatch
 
@@ -309,6 +343,8 @@ class LLMEngine:
             meta.decode_context_lens = torch.tensor(dec_lens, dtype=index_dtype, device=dev)
             meta.decode_max_len = max(dec_lens)
             meta.decode_backend = self.config.attn_backend
+            if channel:
+                meta.decode_tail_idx = torch.tensor(dec_tails, dtype=index_dtype, device=dev)
 
         return _ModelInputs(
             input_ids=torch.tensor(ids, dtype=torch.long, device=dev),

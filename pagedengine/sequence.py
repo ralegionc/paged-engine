@@ -51,6 +51,7 @@ class Sequence:
         self.params = params
         self.status = SeqStatus.WAITING
         self.block_table: list[int] = []
+        self.tail_slot: int | None = None  # per-channel int8 caches: this sequence's block in LayerCache.k_tail
         self.num_computed_tokens = 0
         self.finish_reason: str | None = None
         self.num_preemptions = 0
